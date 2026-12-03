@@ -183,6 +183,11 @@ def wiki_trama(titolo):
     return testo
 
 
+def esc(testo):
+    """Escape per l'HTML di Telegram: solo &, < e > (le entità numeriche non piacciono)."""
+    return str(testo).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
 def accorcia(testo, massimo):
     """Taglia al massimo entro un confine di frase, senza spezzare le parole."""
     if len(testo) <= massimo:
@@ -334,41 +339,41 @@ def dettaglio(item):
     if item["fonte"] == "tmdb":
         item = tmdb_dettagli(item)
         streaming, link_justwatch = tmdb_dove(item)
-        righe = [f"🎬 <b>{html.escape(item['titolo'])}</b> ({item.get('anno') or '—'})"]
+        righe = [f"🎬 <b>{esc(item['titolo'])}</b> ({item.get('anno') or '—'})"]
         particolari = []
         if item.get("voto"):
             particolari.append(f"⭐ {item['voto']}/10")
         if item.get("generi"):
-            particolari.append(f"🎭 {html.escape(item['generi'])}")
+            particolari.append(f"🎭 {esc(item['generi'])}")
         if item.get("durata"):
             particolari.append(f"⏱ {item['durata']}")
         if particolari:
             righe.append(" · ".join(particolari))
         righe.append("")
         trama = item.get("trama") or "Nessuna trama disponibile."
-        righe.append(html.escape(trama[:700]))
+        righe.append(esc(trama[:700]))
         if streaming:
             righe.append("")
-            righe.append(f"📺 <b>Dove vederlo</b> ({PAESE}): {html.escape(streaming)}")
+            righe.append(f"📺 <b>Dove vederlo</b> ({PAESE}): {esc(streaming)}")
         link = link_justwatch or item.get("link") or ""
         if link:
-            righe.append(f"🔗 {html.escape(link)}")
+            righe.append(f"🔗 {esc(link)}")
         return "\n".join(righe), item.get("poster")
 
     det = item if item.get("link") else wiki_dettagli(item["titolo"])
     if not det:
         return "Non trovo la scheda di questo film su Wikipedia.", None
-    righe = [f"🎬 <b>{html.escape(det.get('nome') or det['titolo'])}</b>"]
+    righe = [f"🎬 <b>{esc(det.get('nome') or det['titolo'])}</b>"]
     if det.get("descrizione"):
-        righe.append(f"<i>{html.escape(det['descrizione'])}</i>")
+        righe.append(f"<i>{esc(det['descrizione'])}</i>")
     righe.append("")
     trama = det.get("trama") or ""
     if len(trama) < 400:
         trama = wiki_trama(det["titolo"]) or trama
-    righe.append(html.escape(accorcia(trama, 800)))
+    righe.append(esc(accorcia(trama, 800)))
     if det.get("link"):
         righe.append("")
-        righe.append(f"🔗 {html.escape(det['link'])}")
+        righe.append(f"🔗 {esc(det['link'])}")
     return "\n".join(righe), det.get("poster")
 
 
@@ -390,23 +395,37 @@ BENVENUTO = (
 AIUTO = BENVENUTO
 
 
+def manda(chat_id, testo, tastiera=None):
+    """sendMessage con ripiego in testo semplice se l'HTML non piace a Telegram."""
+    kw = {
+        "chat_id": chat_id,
+        "text": testo[:4096],
+        "parse_mode": "HTML",
+        "disable_web_page_preview": True,
+    }
+    if tastiera:
+        kw["reply_markup"] = {"inline_keyboard": tastiera}
+    r = tg("sendMessage", **kw)
+    if not r.get("ok"):
+        semplice = re.sub(r"<[^>]+>", "", html.unescape(testo))[:4096]
+        kw.pop("parse_mode", None)
+        kw.pop("reply_markup", None)
+        kw["text"] = semplice
+        r = tg("sendMessage", **kw)
+    return r
+
+
 def invia_lista(chat_id, query, risultati):
-    righe = [f"🔎 Risultati per «{html.escape(query)}»:"]
+    righe = [f"🔎 Risultati per «{esc(query)}»:"]
     tastiera = []
     for i, r in enumerate(risultati):
         nome = r.get("nome") or r["titolo"]
         anno = f" ({r['anno']})" if r.get("anno") else ""
-        righe.append(f"{i + 1}. {html.escape(nome)}{anno}")
+        righe.append(f"{i + 1}. {esc(nome)}{anno}")
         etichetta = f"{nome}{anno}"
         tastiera.append([{"text": etichetta[:60], "callback_data": f"r{i}"}])
     CACHE[str(chat_id)] = risultati
-    tg(
-        "sendMessage",
-        chat_id=chat_id,
-        text="\n".join(righe),
-        parse_mode="HTML",
-        reply_markup={"inline_keyboard": tastiera},
-    )
+    manda(chat_id, "\n".join(righe), tastiera)
 
 
 def invia_dettaglio(chat_id, item):
@@ -415,11 +434,7 @@ def invia_dettaglio(chat_id, item):
         r = tg("sendPhoto", chat_id=chat_id, photo=poster, caption=testo, parse_mode="HTML")
         if r.get("ok"):
             return
-    if len(testo) <= 4000:
-        tg("sendMessage", chat_id=chat_id, text=testo, parse_mode="HTML",
-           disable_web_page_preview=False)
-    else:
-        tg("sendMessage", chat_id=chat_id, text=testo[:4000], parse_mode="HTML")
+    manda(chat_id, testo)
 
 
 # ------------------------------------------------------------------
@@ -436,7 +451,7 @@ def gestisci(u):
                 indice = int(dati[1:])
                 item = CACHE.get(str(chat_id), [])[indice]
             except Exception:
-                tg("sendMessage", chat_id=chat_id, text="Rifai la ricerca, questo bottone è scaduto.")
+                manda(chat_id, "Rifai la ricerca, questo bottone è scaduto.")
                 return
             invia_dettaglio(chat_id, item)
         return
@@ -451,7 +466,7 @@ def gestisci(u):
         comando, _, resto = testo.partition(" ")
         comando = comando.split("@")[0].lower()
         if comando in ("/start", "/aiuto", "/help"):
-            tg("sendMessage", chat_id=chat_id, text=BENVENUTO, parse_mode="HTML")
+            manda(chat_id, BENVENUTO)
             return
         if comando == "/casuale":
             titolo = random.choice(CLASSICI)
@@ -459,38 +474,34 @@ def gestisci(u):
             if risultati:
                 invia_dettaglio(chat_id, risultati[0])
             else:
-                tg("sendMessage", chat_id=chat_id, text="Oggi non trovo il classico estratto, riprova.")
+                manda(chat_id, "Oggi non trovo il classico estratto, riprova.")
             return
         if comando == "/anno":
             anno = resto.strip()
             if not re.fullmatch(r"1[89]\d\d|20\d\d", anno):
-                tg("sendMessage", chat_id=chat_id, text="Scrivi l'anno così: /anno 1985")
+                manda(chat_id, "Scrivi l'anno così: /anno 1985")
                 return
             if not TMDB_KEY:
-                tg(
-                    "sendMessage",
-                    chat_id=chat_id,
-                    text="La ricerca per anno richiede la chiave TMDB gratuita (vedi README).",
-                )
+                manda(chat_id, "La ricerca per anno richiede la chiave TMDB gratuita (vedi README).")
                 return
             risultati = tmdb_per_anno(anno)
             if risultati:
                 invia_lista(chat_id, f"film del {anno}", risultati)
             else:
-                tg("sendMessage", chat_id=chat_id, text=f"Nessun film trovato per il {anno}.")
+                manda(chat_id, f"Nessun film trovato per il {anno}.")
             return
         # comando sconosciuto: trattato come ricerca
         testo = resto or comando.lstrip("/")
 
     if len(testo) < 2:
-        tg("sendMessage", chat_id=chat_id, text="Scrivimi il titolo di un film.")
+        manda(chat_id, "Scrivimi il titolo di un film.")
         return
     if len(testo) > 120:
         testo = testo[:120]
 
     risultati = cerca(testo)
     if not risultati:
-        tg("sendMessage", chat_id=chat_id, text="Nessun film trovato. Prova con un altro titolo.")
+        manda(chat_id, "Nessun film trovato. Prova con un altro titolo.")
         return
     invia_lista(chat_id, testo, risultati)
 
